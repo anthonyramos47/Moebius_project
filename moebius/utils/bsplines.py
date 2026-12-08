@@ -26,7 +26,7 @@ def read_bspline_json(path: str, normalize: bool = True,
     ----------
     normalize : centre and scale control points so the longest bounding-box
                 dimension equals normalize_factor (default True, factor 2 →
-                fits in [-2, 2]³, matching the old pipeline behaviour).
+                fits in [-1, 1]³, matching the old pipeline behaviour).
     """
     with open(path) as f:
         data = json.load(f)

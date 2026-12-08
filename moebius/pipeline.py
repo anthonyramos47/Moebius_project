@@ -63,7 +63,9 @@ from moebius.utils.spheres import (
 HERE        = Path(__file__).resolve().parent
 DATA_DIR    = HERE.parent / "data"
 BSPLINE_DIR = DATA_DIR / "bsplines"
-OUT_DIR     = HERE.parent / "notebooks" / "out"
+OUTPUT_DIR  = HERE.parent / "output"
+OUT_DIR     = OUTPUT_DIR / "notebooks"     # outputs of the notebooks
+SCRIPTS_OUT_DIR = OUTPUT_DIR / "scripts"   # outputs of the scripts
 
 PROJECT_ROOT = HERE.parent
 

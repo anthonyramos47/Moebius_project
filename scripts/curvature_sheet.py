@@ -145,7 +145,7 @@ def main() -> int:
                          "|H| in a third colour (default 0, off)")
     ap.add_argument("--no-shade", action="store_true",
                     help="flat colour, no lighting")
-    ap.add_argument("--out-dir", type=Path, default=ROOT / "out" / "curvature")
+    ap.add_argument("--out-dir", type=Path, default=ROOT / "output" / "scripts" / "curvature")
     ap.add_argument("--cols", type=int, default=9)
     args = ap.parse_args()
 

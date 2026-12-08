@@ -141,7 +141,7 @@ reasoning for their values.
 | 5 | fit one sphere per face, with support planarity, torsal planes and proximity |
 | 6 | write the OBJs — surface, sphere centres, remeshed, optimised, spherical panels — and the state |
 
-Outputs go to `notebooks/out/<surface>/<experiment>/`.
+Outputs go to `output/notebooks/<surface>/<experiment>/` (notebooks) and `output/scripts/` (scripts).
 
 ### S-conjugacy
 

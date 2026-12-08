@@ -20,7 +20,8 @@ Stage overview
    init_sphere_mesh          face barycentres -> (u, v) on the B-spline ->
                              sphere s_f with centre B + r n, radius r
 5. setup_sconj_postopt       E_sphere, E_unit, E_fair, E_reg, E_prox_f, E_prox_C
-   run_sconj_postopt         (no support structure: no E_supp, no E_torsal_plane)
+   run_sconj_postopt         (no support structure: no E_supp, no E_torsal_plane);
+                             fix_mesh=True: Q' fixed, only the spheres optimised
 6. save_sconj_results        OBJ files and state pickle
 
 Conventions
@@ -61,6 +62,7 @@ from moebius.utils.spheres import (
 )
 
 SCONJ_OUT_DIR = OUT_DIR / "sconjugacy"
+BOX = 4.0    # control points rescaled into [-BOX, BOX]^3 on load
 
 
 # ── State ─────────────────────────────────────────────────────────────────────
@@ -103,15 +105,20 @@ class SConjugacyState(MoebiusState):
 
 def load_sconj_surface(name: str, experiment: str = "experiment0",
                        bspline_dir=BSPLINE_DIR, out_dir=SCONJ_OUT_DIR,
-                       **settings) -> SConjugacyState:
-    """Read <bspline_dir>/<name>.json and sample it (as pipeline.load_surface)."""
+                       box: float = BOX, **settings) -> SConjugacyState:
+    """Read <bspline_dir>/<name>.json and sample it (as pipeline.load_surface).
+
+    The control points are rescaled with hanan's normalize_vertices into
+    [-box, box]^3: bounding box centred at the origin, longest side 2 box.
+    """
     state = SConjugacyState(name=name, experiment_name=experiment,
                             bspline_dir=str(bspline_dir), output_dir=str(out_dir))
     for k, v in settings.items():
         if not hasattr(state, k):
             raise AttributeError(f"Unknown SConjugacyState field: '{k}'")
         setattr(state, k, v)
-    state.bspline = read_bspline_json(os.path.join(state.bspline_dir, name + ".json"))
+    state.bspline = read_bspline_json(os.path.join(state.bspline_dir, name + ".json"),
+                                      normalize_factor=2.0 * box)
     state.save_path = os.path.join(state.output_dir, name, experiment)
     sample_selection(state, state.interval_u, state.interval_v)
     return state
@@ -577,12 +584,20 @@ def init_sphere_mesh(state: SConjugacyState) -> None:
           f"[{np.abs(r).min():.4f}, {np.abs(r).max():.4f}]")
 
 
+def postopt_vertices(state: SConjugacyState) -> np.ndarray:
+    """Vertices after the post-optimisation: the optimised ones, or Q' itself
+    when the mesh was held fixed (setup_sconj_postopt(fix_mesh=True))."""
+    if state.postopt is not None and "v" in state.postopt.var_idx:
+        return state.postopt.unpack("v").reshape(-1, 3)
+    return state.V_remesh
+
+
 def sphere_fit_error(state: SConjugacyState, V=None, A=None, B=None, C=None):
     """max_k | |v_k - c_f| - |r_f| | per face (geometric form of E_sphere)."""
     if A is None:
         if state.postopt is not None:
             A, B, C = state.postopt.unpack("A", "B", "C")
-            V = state.postopt.unpack("v").reshape(-1, 3)
+            V = postopt_vertices(state)
         else:
             A, B, C = implicit_sphere_from_center_radius(state.c_face, state.r_face)
     V = state.V_remesh if V is None else V
@@ -604,7 +619,8 @@ def setup_sconj_postopt(state: SConjugacyState,
                         w_reg_v: float = 0.0,
                         w_reg_s: float = 0.0,
                         warmup_iters: int = 10,
-                        fix_boundary: bool = True) -> Optimizer:
+                        fix_boundary: bool = True,
+                        fix_mesh: bool = False) -> Optimizer:
     """The Moebius post-optimisation without the support structure.
 
     E_sphere  SphereFit: each sphere passes through its face's vertices
@@ -619,12 +635,40 @@ def setup_sconj_postopt(state: SConjugacyState,
 
     No E_supp and no E_torsal_plane: the sphere centres need not form planar
     rings, so there are no nd, l, n_l variables.
+
+    fix_mesh=True keeps the quad mesh Q' fixed and optimises only the sphere
+    coefficients A, B, C: E_sphere (each sphere approximating the vertices of
+    its face), E_unit, and E_prox_C if w_prox_c > 0 (it involves only the
+    spheres). E_fair, E_prox_f, w_reg_v, fix_boundary and the warm-up (which
+    would be the same optimisation) do not apply.
     """
     if state.c_face is None:
         raise RuntimeError("Initialise the sphere mesh first (init_sphere_mesh).")
     V = state.V_remesh
     F = state.F_remesh_quads
     A0, B0, C0 = implicit_sphere_from_center_radius(state.c_face, state.r_face)
+
+    if fix_mesh:
+        opt = Optimizer()
+        opt.add_variable("A", np.asarray(A0, float))
+        opt.add_variable("B", np.asarray(B0, float).ravel())
+        opt.add_variable("C", np.asarray(C0, float))
+        opt.add_objective_term(SphereFit(),  (F, V), w=w_sphere, ce=True)   # vertices held
+        opt.add_objective_term(SphereUnit(), (),     w=w_unit,   ce=True)
+        if w_prox_c:
+            V_ref, F_ref_quad = sample_bspline_surface(state.bspline, state.u_pts, state.v_pts)
+            F_ref = np.array(triangulate_quads(F_ref_quad.tolist()), dtype=np.int32)
+            C_ref, _ = sphere_center_surface(state)
+            opt.add_objective_term(ProximityCenters(), (C_ref, F_ref, prox_epsilon),
+                                   w=w_prox_c, ce=True)
+        if w_reg_s:
+            for name in ("A", "B", "C"):
+                opt.control_variable(name, w_reg_s)
+        print("Quad mesh fixed: optimising the spheres only "
+              f"(E_sphere, E_unit{', E_prox_C' if w_prox_c else ''})")
+        opt.initialize_optimizer(verbose=True, adaptive_mu=False)
+        state.postopt = opt
+        return opt
 
     if warmup_iters > 0:
         wu = Optimizer()
@@ -706,10 +750,19 @@ def save_sconj_results(state: SConjugacyState) -> None:
         c, dual = sphere_mesh_centers(state)
         write_obj(out("sphere_mesh_centers.obj"), c, dual)
     if state.postopt is not None:
-        V_opt = state.postopt.unpack("v").reshape(-1, 3)
+        V_opt = postopt_vertices(state)
         write_obj(out("optimised_mesh.obj"), V_opt, state.F_remesh)
         A, B, C = state.postopt.unpack("A", "B", "C")
-        pV, pF = panels_from_spheres(V_opt, state.F_remesh_quads, A, B.reshape(-1, 3), C)
-        write_obj(out("sphere_panels.obj"), pV, pF)
+        from hanan.geometry.construction import merge_curves
+        from moebius.striangle import write_curves_obj
+        for method, suffix in (("corners", ""), ("circles", "_circles"),
+                               ("centres", "_centres")):
+            pV, pF, curves = panels_from_spheres(V_opt, state.F_remesh_quads, A,
+                                                 B.reshape(-1, 3), C, method=method,
+                                                 return_boundaries=True)
+            write_obj(out(f"sphere_panels{suffix}.obj"), pV, pF)
+            # the boundary of every panel, merged into one curve network (OBJ lines)
+            write_curves_obj(out(f"sphere_panel_boundaries{suffix}.obj"),
+                             *merge_curves(curves))
     _save_state(state, "state.pickle")
     print(f"Results saved to {state.save_path}")
